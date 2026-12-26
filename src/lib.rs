@@ -539,7 +539,7 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> Result<McResu
         // Measurements (after thermalization)
         if sweep >= config.thermalization {
             let sweep_in_measure = sweep - config.thermalization;
-            if sweep_in_measure % config.measure_interval == 0 {
+            if sweep_in_measure.is_multiple_of(config.measure_interval) {
                 // Average plaquette
                 plaquette_history.push(lattice.average_plaquette());
 
