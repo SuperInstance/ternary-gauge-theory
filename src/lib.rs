@@ -275,8 +275,8 @@ impl Lattice {
         let (lx, ly) = self.size;
         let (x, y) = (x % lx, y % ly);
         let out = self.link(x, y, 0).exp() as i32 + self.link(x, y, 1).exp() as i32;
-        let into = self.link(x + lx - 1, y, 0).exp() as i32
-            + self.link(x, y + ly - 1, 1).exp() as i32;
+        let into =
+            self.link(x + lx - 1, y, 0).exp() as i32 + self.link(x, y + ly - 1, 1).exp() as i32;
         (out - into).rem_euclid(3) as u8
     }
 
@@ -503,7 +503,11 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> Result<McResu
             let idx = lattice.link_idx(x, y, mu);
 
             // Propose change: multiply by ω or ω²
-            let delta = if rng.gen_bool(0.5) { Z3::OMEGA } else { Z3::OMEGA2 };
+            let delta = if rng.gen_bool(0.5) {
+                Z3::OMEGA
+            } else {
+                Z3::OMEGA2
+            };
             let new_link = old_link * delta;
 
             // Compute ΔS: the link participates in 2 plaquettes (in 2D)
@@ -519,8 +523,7 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> Result<McResu
             let new_p2 = lattice.neighbour(x, y, mu, false);
 
             // ΔS = -β × (Re(new_p1) + Re(new_p2) - Re(old_p1) - Re(old_p2))
-            let delta_s = -config.beta
-                * (new_p1.re() + new_p2.re() - old_p1.re() - old_p2.re());
+            let delta_s = -config.beta * (new_p1.re() + new_p2.re() - old_p1.re() - old_p2.re());
 
             // Metropolis accept/reject
             if delta_s <= 0.0 || rng.gen_bool((-delta_s).exp()) {
@@ -719,11 +722,7 @@ mod tests {
         assert!(!result.plaquette_history.is_empty());
         // Plaquette should be between -0.5 and 1.0
         for &p in &result.plaquette_history {
-            assert!(
-                (-0.6..=1.1).contains(&p),
-                "Plaquette out of range: {}",
-                p
-            );
+            assert!((-0.6..=1.1).contains(&p), "Plaquette out of range: {}", p);
         }
         // Acceptance rate should be reasonable
         assert!(
