@@ -77,6 +77,7 @@ impl Z3 {
     }
 
     /// Multiplication in Z₃ (add exponents mod 3).
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: Z3) -> Z3 {
         Z3((self.0 + other.0) % 3)
     }
@@ -333,19 +334,19 @@ impl Lattice {
 
         // Forward in x (R steps)
         for i in 0..r {
-            product = product * self.link(x + i, y, 0);
+            product *= self.link(x + i, y, 0);
         }
         // Forward in y (T steps)
         for j in 0..t {
-            product = product * self.link(x + r, y + j, 1);
+            product *= self.link(x + r, y + j, 1);
         }
         // Backward in x (R steps)
         for i in (0..r).rev() {
-            product = product * self.link(x + i, y + t, 0).inv();
+            product *= self.link(x + i, y + t, 0).inv();
         }
         // Backward in y (T steps)
         for j in (0..t).rev() {
-            product = product * self.link(x, y + j, 1).inv();
+            product *= self.link(x, y + j, 1).inv();
         }
 
         let re = product.re();
