@@ -5,18 +5,43 @@
 //! ## Key Concepts
 //!
 //! - **Link variables** `U_μ(x) ∈ {1, ω, ω²}` where `ω = exp(2πi/3)`
-//! - **Plaquette action**: `S = -β × Σ Re(Tr(U_p))` summed over all oriented plaquettes
-//! - **Conservation law**: `γ + η = C` — the ternary Gauss's law: net flux through any
-//!   closed surface is zero modulo 3
+//! - **Plaquette action**: `S = -β × Σ Re(U_p)`
 //! - **Monte Carlo**: Metropolis algorithm with local link updates
-//!
-//! ## The Ternary Conservation Law
-//!
-//! In Z₃ gauge theory, charge is quantized in units of the third roots of unity.
-//! The conservation law `γ + η = C` is literally Gauss's law: for any site, the
-//! divergence of the ternary flux (encoded as exponents of ω) sums to zero mod 3.
-//! This makes `γ + η = C` not just a formal identity but a physically measurable
-//! conservation law verified at every lattice site after each update.
+//! - **Exact results** for the periodic lattice, to check the sampler against
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
+/// Largest number of sites in a lattice.
+pub const MAX_SITES: usize = 1 << 20;
+/// Largest number of sweeps in one run.
+pub const MAX_SWEEPS: usize = 10_000_000;
+/// Largest number of measurements one run records.
+pub const MAX_RECORDS: usize = 1_000_000;
+
+/// Input that cannot be simulated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GaugeError {
+    /// A side is 0, or there are more than [`MAX_SITES`] sites.
+    BadSize,
+    /// β is not finite, or an interval or measurement count is 0.
+    BadConfig,
+    /// More than [`MAX_SWEEPS`] sweeps or [`MAX_RECORDS`] measurements.
+    TooLong,
+}
+
+impl std::fmt::Display for GaugeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BadSize => "unusable lattice size",
+            Self::BadConfig => "unusable simulation settings",
+            Self::TooLong => "the run is too long",
+        })
+    }
+}
+
+impl std::error::Error for GaugeError {}
 
 use rand::{Rng, SeedableRng};
 
@@ -93,7 +118,7 @@ impl Z3 {
 
     /// Power: ω^(k·n) mod 3.
     pub fn pow(self, n: u8) -> Z3 {
-        Z3((self.0 * n) % 3)
+        Z3((self.0 * (n % 3)) % 3)
     }
 }
 
@@ -132,22 +157,21 @@ pub struct Lattice {
 
 impl Lattice {
     /// Create a new Lx × Ly lattice with all links set to identity (cold start).
-    pub fn new(lx: usize, ly: usize) -> Self {
-        let n_links = lx * ly * 2;
-        Lattice {
-            size: (lx, ly),
-            links: vec![Z3::ONE; n_links],
+    pub fn new(lx: usize, ly: usize) -> Result<Self, GaugeError> {
+        match lx.checked_mul(ly) {
+            Some(n @ 1..=MAX_SITES) => Ok(Lattice {
+                size: (lx, ly),
+                links: vec![Z3::ONE; n * 2],
+            }),
+            _ => Err(GaugeError::BadSize),
         }
     }
 
     /// Create a lattice with random link variables (hot start).
-    pub fn hot<R: Rng>(lx: usize, ly: usize, rng: &mut R) -> Self {
-        let n_links = lx * ly * 2;
-        let links: Vec<Z3> = (0..n_links).map(|_| Z3::random(rng)).collect();
-        Lattice {
-            size: (lx, ly),
-            links,
-        }
+    pub fn hot<R: Rng>(lx: usize, ly: usize, rng: &mut R) -> Result<Self, GaugeError> {
+        let mut lattice = Self::new(lx, ly)?;
+        lattice.links.fill_with(|| Z3::random(rng));
+        Ok(lattice)
     }
 
     /// Lattice dimensions.
@@ -170,29 +194,31 @@ impl Lattice {
         self.size.0 * self.size.1
     }
 
-    /// Periodic index wrap.
-    #[inline]
-    fn wrap(&self, x: usize, y: usize) -> (usize, usize) {
-        let (lx, ly) = self.size;
-        (x % lx, y % ly)
-    }
-
-    /// Flat index for link (x, y, μ).
+    /// Flat index for link (x, y, μ); μ must be 0 or 1.
     #[inline]
     fn link_idx(&self, x: usize, y: usize, mu: usize) -> usize {
-        let (x, y) = self.wrap(x, y);
-        (y * self.size.0 + x) * 2 + mu
+        let (lx, ly) = self.size;
+        ((y % ly) * lx + x % lx) * 2 + mu
     }
 
-    /// Get link variable U_μ(x, y).
-    pub fn get_link(&self, x: usize, y: usize, mu: usize) -> Z3 {
+    /// Link variable U_μ(x, y), with periodic x and y. `None` unless μ is 0 or 1.
+    pub fn get_link(&self, x: usize, y: usize, mu: usize) -> Option<Z3> {
+        (mu < 2).then(|| self.link(x, y, mu))
+    }
+
+    fn link(&self, x: usize, y: usize, mu: usize) -> Z3 {
         self.links[self.link_idx(x, y, mu)]
     }
 
-    /// Set link variable U_μ(x, y).
-    pub fn set_link(&mut self, x: usize, y: usize, mu: usize, val: Z3) {
-        let idx = self.link_idx(x, y, mu);
-        self.links[idx] = val;
+    /// Set link variable U_μ(x, y). Returns `false`, changing nothing, unless
+    /// μ is 0 or 1.
+    #[must_use]
+    pub fn set_link(&mut self, x: usize, y: usize, mu: usize, val: Z3) -> bool {
+        if mu < 2 {
+            let idx = self.link_idx(x, y, mu);
+            self.links[idx] = val;
+        }
+        mu < 2
     }
 
     /// Compute the plaquette variable U_p at site (x, y).
@@ -209,10 +235,11 @@ impl Lattice {
     ///
     /// U_p = U_0(x,y) · U_1(x+1,y) · U_0(x,y+1)† · U_1(x,y)†
     pub fn plaquette(&self, x: usize, y: usize) -> Z3 {
-        let u0 = self.get_link(x, y, 0);          // U_0(x,y)
-        let u1_fwd = self.get_link(x + 1, y, 1);  // U_1(x+1,y)
-        let u0_up_inv = self.get_link(x, y + 1, 0).inv(); // U_0(x,y+1)†
-        let u1_inv = self.get_link(x, y, 1).inv();       // U_1(x,y)†
+        let (x, y) = (x % self.size.0, y % self.size.1);
+        let u0 = self.link(x, y, 0); // U_0(x,y)
+        let u1_fwd = self.link(x + 1, y, 1); // U_1(x+1,y)
+        let u0_up_inv = self.link(x, y + 1, 0).inv(); // U_0(x,y+1)†
+        let u1_inv = self.link(x, y, 1).inv(); // U_1(x,y)†
         u0 * u1_fwd * u0_up_inv * u1_inv
     }
 
@@ -236,57 +263,21 @@ impl Lattice {
     }
 
     // -----------------------------------------------------------------------
-    // Ternary Gauss's Law: γ + η = C (flux conservation)
+    // Divergence of the link exponents
     // -----------------------------------------------------------------------
 
-    /// Compute the ternary divergence (Gauss's law charge) at site (x, y).
+    /// Outgoing minus incoming link exponents at site (x, y), mod 3.
     ///
-    /// In Z₃ gauge theory, the "electric flux" through a surface around a site
-    /// is the sum of link exponents mod 3. For 2D:
-    ///
-    /// `div(x,y) = [U_0(x,y) + U_1(x,y) - U_0(x-1,y) - U_1(x,y-1)] mod 3`
-    ///
-    /// where we use exponents and subtraction is mod 3.
-    ///
-    /// The **conservation law γ + η = C** manifests as: this divergence is zero
-    /// for pure gauge configurations, and equals the static charge at the site
-    /// when matter fields are present.
-    ///
-    /// Returns the ternary charge: 0 = neutral, 1 = γ-charge, 2 = η-charge.
+    /// This depends on the choice of gauge. Its sum over all sites is 0 mod 3
+    /// for every configuration, because each link leaves one site and enters
+    /// another; it therefore tests nothing about a simulation.
     pub fn ternary_divergence(&self, x: usize, y: usize) -> u8 {
         let (lx, ly) = self.size;
-        let u0_out = self.get_link(x, y, 0).exp() as i32;
-        let u1_out = self.get_link(x, y, 1).exp() as i32;
-        // Links pointing *into* the site (backward from neighbors)
-        let u0_in = self.get_link((x + lx - 1) % lx, y, 0).exp() as i32;
-        let u1_in = self.get_link(x, (y + ly - 1) % ly, 1).exp() as i32;
-        // Net flux = outgoing - incoming, mod 3
-        let div = (u0_out + u1_out - u0_in - u1_in).rem_euclid(3);
-        div as u8
-    }
-
-    /// Verify the global conservation law (γ + η = C).
-    ///
-    /// In a pure gauge theory on a closed manifold (periodic BCs), the total
-    /// ternary charge must vanish: Σ_x div(x) = 0 mod 3. This is the lattice
-    /// version of the continuum statement that the net flux through a closed
-    /// surface is zero — the conservation law γ + η = C.
-    ///
-    /// Returns `true` if global conservation holds, plus per-site divergences.
-    pub fn verify_conservation(&self) -> (bool, Vec<((usize, usize), u8)>) {
-        let (lx, ly) = self.size;
-        let mut total_charge: i32 = 0;
-        let mut sites = Vec::new();
-        for y in 0..ly {
-            for x in 0..lx {
-                let div = self.ternary_divergence(x, y);
-                total_charge += div as i32;
-                sites.push(((x, y), div));
-            }
-        }
-        let global_ok = total_charge.rem_euclid(3) == 0;
-        let violations: Vec<_> = sites.into_iter().filter(|(_, d)| *d != 0).collect();
-        (global_ok, violations)
+        let (x, y) = (x % lx, y % ly);
+        let out = self.link(x, y, 0).exp() as i32 + self.link(x, y, 1).exp() as i32;
+        let into = self.link(x + lx - 1, y, 0).exp() as i32
+            + self.link(x, y + ly - 1, 1).exp() as i32;
+        (out - into).rem_euclid(3) as u8
     }
 
     /// Count sites by ternary charge type.
@@ -333,106 +324,44 @@ impl Lattice {
     /// The real part gives the expectation value contribution.
     ///
     /// Starting at (x, y), go R steps in x, T steps in y, back R in x, back T in y.
-    pub fn wilson_loop(&self, x: usize, y: usize, r: usize, t: usize) -> (Z3, f64) {
+    pub fn wilson_loop(&self, x: usize, y: usize, r: usize, t: usize) -> Option<(Z3, f64)> {
+        if r > self.size.0 || t > self.size.1 {
+            return None;
+        }
+        let (x, y) = (x % self.size.0, y % self.size.1);
         let mut product = Z3::ONE;
 
         // Forward in x (R steps)
         for i in 0..r {
-            product = product * self.get_link(x + i, y, 0);
+            product = product * self.link(x + i, y, 0);
         }
         // Forward in y (T steps)
         for j in 0..t {
-            product = product * self.get_link(x + r, y + j, 1);
+            product = product * self.link(x + r, y + j, 1);
         }
         // Backward in x (R steps)
         for i in (0..r).rev() {
-            product = product * self.get_link(x + i, y + t, 0).inv();
+            product = product * self.link(x + i, y + t, 0).inv();
         }
         // Backward in y (T steps)
         for j in (0..t).rev() {
-            product = product * self.get_link(x, y + j, 1).inv();
+            product = product * self.link(x, y + j, 1).inv();
         }
 
         let re = product.re();
-        (product, re)
+        Some((product, re))
     }
 
     /// Average Wilson loop of size R×T over all starting positions.
-    pub fn average_wilson_loop(&self, r: usize, t: usize) -> f64 {
+    pub fn average_wilson_loop(&self, r: usize, t: usize) -> Option<f64> {
         let (lx, ly) = self.size;
         let mut sum = 0.0;
-        let mut count = 0;
         for y in 0..ly {
             for x in 0..lx {
-                let (_, re) = self.wilson_loop(x, y, r, t);
-                sum += re;
-                count += 1;
+                sum += self.wilson_loop(x, y, r, t)?.1;
             }
         }
-        sum / count as f64
-    }
-
-    /// Measure the ternary charge distribution across the lattice.
-    ///
-    /// Returns the total γ-charge and η-charge (mod 3 each), plus
-    /// the total conserved charge C = γ + η (mod 3).
-    pub fn measure_ternary_charge(&self) -> TernaryCharge {
-        let (lx, ly) = self.size;
-        let mut gamma_total: u8 = 0;
-        let mut eta_total: u8 = 0;
-        let mut gamma_sites = 0usize;
-        let mut eta_sites = 0usize;
-
-        for y in 0..ly {
-            for x in 0..lx {
-                let div = self.ternary_divergence(x, y);
-                match div {
-                    1 => {
-                        gamma_total = (gamma_total + 1) % 3;
-                        gamma_sites += 1;
-                    }
-                    2 => {
-                        eta_total = (eta_total + 1) % 3;
-                        eta_sites += 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let c_total = (gamma_total + eta_total) % 3;
-        TernaryCharge {
-            gamma: gamma_total,
-            eta: eta_total,
-            c: c_total,
-            gamma_sites,
-            eta_sites,
-        }
-    }
-}
-
-/// Result of ternary charge measurement.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TernaryCharge {
-    /// Total γ-charge (mod 3).
-    pub gamma: u8,
-    /// Total η-charge (mod 3).
-    pub eta: u8,
-    /// Total conserved charge C = γ + η (mod 3).
-    pub c: u8,
-    /// Number of sites carrying γ-charge.
-    pub gamma_sites: usize,
-    /// Number of sites carrying η-charge.
-    pub eta_sites: usize,
-}
-
-impl std::fmt::Display for TernaryCharge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "γ={} + η={} = C={} ({} γ-sites, {} η-sites)",
-            self.gamma, self.eta, self.c, self.gamma_sites, self.eta_sites
-        )
+        Some(sum / (lx * ly) as f64)
     }
 }
 
@@ -478,16 +407,13 @@ pub struct McResult {
     pub plaquette_history: Vec<f64>,
     /// Mean of the plaquette history.
     pub mean_plaquette: f64,
-    /// Variance of the plaquette history.
-    pub var_plaquette: f64,
+    /// Sample variance of the history; `None` with fewer than two values.
+    /// Successive values are correlated, so this is not the error of the mean.
+    pub var_plaquette: Option<f64>,
     /// Wilson loop measurements: (R, T) -> history of values.
     pub wilson_loops: Vec<((usize, usize), Vec<f64>)>,
-    /// Ternary charge measurements.
-    pub charge_history: Vec<TernaryCharge>,
     /// Acceptance rate.
     pub acceptance_rate: f64,
-    /// Whether conservation (γ + η = C) held at every measurement.
-    pub conservation_verified: bool,
 }
 
 impl McResult {
@@ -500,13 +426,13 @@ impl McResult {
     }
 
     /// Compute the variance of a slice of f64.
-    fn variance(data: &[f64]) -> f64 {
+    fn variance(data: &[f64]) -> Option<f64> {
         if data.len() < 2 {
-            return 0.0;
+            return None;
         }
         let m = Self::mean(data);
         let n = data.len() as f64;
-        data.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1.0)
+        Some(data.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1.0))
     }
 
     /// Mean Wilson loop for a given (R, T).
@@ -522,20 +448,22 @@ impl McResult {
 ///
 /// ## Algorithm
 ///
-/// 1. **Propose**: Pick a random link and multiply by ω^k (k ∈ {+1, -1})
+/// 1. **Propose**: Pick a random link and multiply by ω or ω²
 /// 2. **Accept**: With probability min(1, exp(-ΔS)) where ΔS is the change in action
 /// 3. **Measure**: Record observables every `measure_interval` sweeps
 ///
-/// A "sweep" visits every link once (in random order).
-///
-/// ## Conservation Law
-///
-/// After each sweep, we verify γ + η = C (Gauss's law) at every site.
-/// For pure gauge updates, this should always hold — the Metropolis step
-/// preserves the gauge constraint because changing a single link shifts
-/// flux by ±1 at exactly two sites (the link endpoints), maintaining the
-/// global conservation.
-pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
+/// A "sweep" makes as many proposals as there are links, each on a link picked
+/// at random (with replacement).
+pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> Result<McResult, GaugeError> {
+    if !config.beta.is_finite() || config.measure_interval == 0 || config.measurements == 0 {
+        return Err(GaugeError::BadConfig);
+    }
+    let sweeps = config.thermalization.checked_add(config.measurements);
+    if sweeps.is_none_or(|n| n > MAX_SWEEPS)
+        || config.measurements.div_ceil(config.measure_interval) > MAX_RECORDS
+    {
+        return Err(GaugeError::TooLong);
+    }
     let mut rng = match config.seed {
         Some(s) => rand::rngs::StdRng::seed_from_u64(s),
         None => rand::rngs::StdRng::from_entropy(),
@@ -559,8 +487,6 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
         }
         wl
     };
-    let mut charge_history = Vec::new();
-    let mut conservation_verified = true;
 
     let total_sweeps = config.thermalization + config.measurements;
     for sweep in 0..total_sweeps {
@@ -572,7 +498,9 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
             let mu = rng.gen_range(0..2);
 
             // Current link and plaquettes it participates in
-            let old_link = lattice.get_link(x, y, mu);
+            let old_link = lattice.link(x, y, mu);
+
+            let idx = lattice.link_idx(x, y, mu);
 
             // Propose change: multiply by ω or ω²
             let delta = if rng.gen_bool(0.5) { Z3::OMEGA } else { Z3::OMEGA2 };
@@ -581,14 +509,14 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
             // Compute ΔS: the link participates in 2 plaquettes (in 2D)
             // Plaquette 1: with the site at (x,y)
             // Plaquette 2: with the site behind the link
-            let old_p1 = lattice.plaquette_for_link(x, y, mu, true);
-            let old_p2 = lattice.plaquette_for_link(x, y, mu, false);
+            let old_p1 = lattice.neighbour(x, y, mu, true);
+            let old_p2 = lattice.neighbour(x, y, mu, false);
 
             // Temporarily update the link
-            lattice.set_link(x, y, mu, new_link);
+            lattice.links[idx] = new_link;
 
-            let new_p1 = lattice.plaquette_for_link(x, y, mu, true);
-            let new_p2 = lattice.plaquette_for_link(x, y, mu, false);
+            let new_p1 = lattice.neighbour(x, y, mu, true);
+            let new_p2 = lattice.neighbour(x, y, mu, false);
 
             // ΔS = -β × (Re(new_p1) + Re(new_p2) - Re(old_p1) - Re(old_p2))
             let delta_s = -config.beta
@@ -600,7 +528,7 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
                 accepted += 1;
             } else {
                 // Reject: restore old link
-                lattice.set_link(x, y, mu, old_link);
+                lattice.links[idx] = old_link;
             }
         }
 
@@ -613,17 +541,7 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
 
                 // Wilson loops
                 for ((r, t), hist) in &mut wilson_loops {
-                    hist.push(lattice.average_wilson_loop(*r, *t));
-                }
-
-                // Ternary charge
-                let charge = lattice.measure_ternary_charge();
-                charge_history.push(charge.clone());
-
-                // Verify conservation
-                let (ok, _) = lattice.verify_conservation();
-                if !ok {
-                    conservation_verified = false;
+                    hist.extend(lattice.average_wilson_loop(*r, *t));
                 }
             }
         }
@@ -631,17 +549,15 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
 
     let acceptance_rate = accepted as f64 / total_links_visited as f64;
 
-    McResult {
+    Ok(McResult {
         mean_plaquette: McResult::mean(&plaquette_history),
         var_plaquette: McResult::variance(&plaquette_history),
         config,
         lattice_size: (lx, ly),
         plaquette_history,
         wilson_loops,
-        charge_history,
         acceptance_rate,
-        conservation_verified,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -649,33 +565,19 @@ pub fn run_monte_carlo(lattice: &mut Lattice, config: McConfig) -> McResult {
 // ---------------------------------------------------------------------------
 
 impl Lattice {
-    /// Compute the plaquette that a given link participates in.
-    ///
-    /// In 2D, each link is part of exactly 2 plaquettes:
-    /// - `forward=true`: the plaquette "above" (for μ=0) or "to the right" (for μ=1)
-    /// - `forward=false`: the plaquette "below" or "to the left"
-    ///
-    /// This is used for efficient local ΔS computation.
-    pub fn plaquette_for_link(
-        &self,
-        x: usize,
-        y: usize,
-        mu: usize,
-        forward: bool,
-    ) -> Z3 {
+    /// One of the two plaquettes containing link (x, y, μ): the one based at
+    /// (x, y) if `forward`, otherwise the one below (μ=0) or to the left (μ=1).
+    /// `None` unless μ is 0 or 1.
+    pub fn plaquette_for_link(&self, x: usize, y: usize, mu: usize, forward: bool) -> Option<Z3> {
+        (mu < 2).then(|| self.neighbour(x, y, mu, forward))
+    }
+
+    fn neighbour(&self, x: usize, y: usize, mu: usize, forward: bool) -> Z3 {
+        let (x, y) = (x % self.size.0, y % self.size.1);
         match (mu, forward) {
-            // μ=0 (x-link), forward plaquette: (x,y) with ν=1
-            (0, true) => self.plaquette(x, y),
-            // μ=0 (x-link), backward plaquette: (x,y-1) with ν=1
+            (_, true) => self.plaquette(x, y),
             (0, false) => self.plaquette(x, y + self.size.1 - 1),
-            // μ=1 (y-link), forward plaquette: (x,y) with ν=0 — but rotated
-            // For μ=1, the "forward" plaquette uses the plaquette at (x,y)
-            // but traversed differently. In 2D, there's only one plaquette orientation,
-            // so both links participate in the same plaquettes.
-            (1, true) => self.plaquette(x, y),
-            // μ=1 (y-link), backward plaquette: (x-1,y)
-            (1, false) => self.plaquette(x + self.size.0 - 1, y),
-            _ => unreachable!(),
+            _ => self.plaquette(x + self.size.0 - 1, y),
         }
     }
 }
@@ -684,34 +586,46 @@ impl Lattice {
 // Exact Z₃ action computation
 // ---------------------------------------------------------------------------
 
-/// Compute the exact partition function Z for a 2D Z₃ gauge theory on an L×L lattice.
+/// Exact free energy `-ln Z` of the periodic L×L lattice, summing over all
+/// link configurations. `None` if `l` is 0 or β is not finite.
 ///
-/// This uses the fact that Z₃ is abelian and the partition function can be computed
-/// via character expansions. For small lattices this is feasible and provides a
-/// benchmark for Monte Carlo results.
-///
-/// For an L×L lattice: Z = (Σ exp(-β·Re(ω^k)))^(L²) summed over all configurations.
-/// Each plaquette independently takes values in {1, ω, ω²}.
-pub fn exact_free_energy(l: usize, beta: f64) -> f64 {
-    // Single plaquette Boltzmann weights
-    let w0 = (beta * Z3::ONE.re()).exp();    // β
-    let w1 = (beta * Z3::OMEGA.re()).exp();  // -β/2
-    let w2 = (beta * Z3::OMEGA2.re()).exp(); // -β/2
-
-    // Single plaquette partition function
-    let z1 = w0 + w1 + w2;
-
-    // Total partition function (independent plaquettes in strong coupling)
-    let n_plaq = (l * l) as f64;
-    -n_plaq * z1.ln()
+/// On a torus the plaquettes must multiply to 1, which gives
+/// `Z = 3^(L²) [(w0 + 2 w1)^(L²) + 2 (w0 - w1)^(L²)]` with `w0 = e^β` and
+/// `w1 = e^(-β/2)`.
+pub fn exact_free_energy(l: usize, beta: f64) -> Option<f64> {
+    if l == 0 || !beta.is_finite() {
+        return None;
+    }
+    let n = (l as f64) * (l as f64);
+    // ln(w0 + 2 w1) and r = (w0 - w1) / (w0 + 2 w1), without overflow
+    let (ln_a, r) = if beta >= 0.0 {
+        let q = (-1.5 * beta).exp();
+        (beta + (2.0 * q).ln_1p(), (1.0 - q) / (1.0 + 2.0 * q))
+    } else {
+        let p = (1.5 * beta).exp();
+        (-0.5 * beta + (p + 2.0).ln(), (p - 1.0) / (p + 2.0))
+    };
+    // |r| < 1 for finite β, but it can round to 1; l² is odd exactly when l is.
+    let magnitude = r.abs().powf(n);
+    let power = if r < 0.0 && l % 2 == 1 {
+        -magnitude
+    } else {
+        magnitude
+    };
+    let f = -(n * (3.0_f64.ln() + ln_a) + (2.0 * power).ln_1p());
+    f.is_finite().then_some(f)
 }
 
-/// Exact average plaquette from the single-plaquette partition function.
+/// Average plaquette in the large-lattice limit:
+/// `(w0 - w1) / (w0 + 2 w1)`. Small periodic lattices differ from this.
 pub fn exact_average_plaquette(beta: f64) -> f64 {
-    // <Re(U_p)> = (1·e^(β) + (-1/2)·e^(-β/2) + (-1/2)·e^(-β/2)) / (e^(β) + 2·e^(-β/2))
-    let w0 = beta.exp();
-    let w1 = (-beta / 2.0).exp();
-    (w0 - w1) / (w0 + 2.0 * w1)
+    if beta >= 0.0 {
+        let q = (-1.5 * beta).exp();
+        (1.0 - q) / (1.0 + 2.0 * q)
+    } else {
+        let p = (1.5 * beta).exp();
+        (p - 1.0) / (p + 2.0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -752,7 +666,7 @@ mod tests {
 
     #[test]
     fn cold_start_action() {
-        let lat = Lattice::new(4, 4);
+        let lat = Lattice::new(4, 4).unwrap();
         // All plaquettes = 1 → Re = 1
         // S = -β × 16 × 1 = -16β
         assert!((lat.action(1.0) - (-16.0)).abs() < 1e-10);
@@ -760,16 +674,9 @@ mod tests {
     }
 
     #[test]
-    fn cold_start_conservation() {
-        let lat = Lattice::new(4, 4);
-        let (ok, violations) = lat.verify_conservation();
-        assert!(ok, "Conservation violated: {:?}", violations);
-    }
-
-    #[test]
     fn single_link_change_breaks_plaquettes() {
-        let mut lat = Lattice::new(4, 4);
-        lat.set_link(1, 1, 0, Z3::OMEGA);
+        let mut lat = Lattice::new(4, 4).unwrap();
+        assert!(lat.set_link(1, 1, 0, Z3::OMEGA));
         // The plaquette at (1,1) is now ω, so Re = -1/2
         let p = lat.plaquette(1, 1);
         assert_ne!(p, Z3::ONE, "Plaquette should have changed");
@@ -777,11 +684,11 @@ mod tests {
 
     #[test]
     fn wilson_loop_cold_start() {
-        let lat = Lattice::new(4, 4);
+        let lat = Lattice::new(4, 4).unwrap();
         // All links = 1 → Wilson loop = 1
         for r in 1..=3 {
             for t in 1..=3 {
-                let (z3, re) = lat.wilson_loop(0, 0, r, t);
+                let (z3, re) = lat.wilson_loop(0, 0, r, t).unwrap();
                 assert_eq!(z3, Z3::ONE);
                 assert!((re - 1.0).abs() < 1e-10, "W({},{}) = {}", r, t, re);
             }
@@ -790,7 +697,7 @@ mod tests {
 
     #[test]
     fn periodic_boundary() {
-        let lat = Lattice::new(4, 4);
+        let lat = Lattice::new(4, 4).unwrap();
         // Accessing (4, 0) should wrap to (0, 0)
         assert_eq!(lat.get_link(4, 0, 0), lat.get_link(0, 0, 0));
         assert_eq!(lat.get_link(0, 4, 1), lat.get_link(0, 0, 1));
@@ -798,7 +705,7 @@ mod tests {
 
     #[test]
     fn monte_carlo_runs() {
-        let mut lat = Lattice::new(4, 4);
+        let mut lat = Lattice::new(4, 4).unwrap();
         let config = McConfig {
             beta: 2.0,
             thermalization: 100,
@@ -806,7 +713,7 @@ mod tests {
             measure_interval: 10,
             seed: Some(12345),
         };
-        let result = run_monte_carlo(&mut lat, config);
+        let result = run_monte_carlo(&mut lat, config).unwrap();
 
         // Should have some measurements
         assert!(!result.plaquette_history.is_empty());
@@ -827,27 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn global_conservation_after_mc() {
-        let mut lat = Lattice::new(4, 4);
-        let config = McConfig {
-            beta: 1.5,
-            thermalization: 200,
-            measurements: 100,
-            measure_interval: 5,
-            seed: Some(99),
-        };
-        let result = run_monte_carlo(&mut lat, config);
-        // Global conservation (Σ div = 0 mod 3) should hold at every measurement
-        assert!(
-            result.conservation_verified,
-            "Global conservation γ + η = C was violated during pure gauge evolution!"
-        );
-        // Also verify on the final configuration directly
-        let (ok, violations) = lat.verify_conservation();
-        assert!(ok, "Final config violates global conservation, violations: {:?}", violations);
-    }
-
-    #[test]
     fn exact_plaquette_benchmark() {
         // At large β, the average plaquette should approach 1
         let exact = exact_average_plaquette(5.0);
@@ -861,7 +747,7 @@ mod tests {
 
     #[test]
     fn charge_histogram_cold() {
-        let lat = Lattice::new(6, 6);
+        let lat = Lattice::new(6, 6).unwrap();
         let (neutral, gamma, eta) = lat.charge_histogram();
         assert_eq!(neutral, 36);
         assert_eq!(gamma, 0);

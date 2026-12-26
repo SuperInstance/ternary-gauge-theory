@@ -1,9 +1,10 @@
 [package]
 name = "ternary-gauge-theory"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
-description = "Z₃ lattice gauge theory with ternary conservation law verification"
+license = "MIT"
+repository = "https://github.com/SuperInstance/ternary-gauge-theory"
+description = "Teaching simulator of Z₃ lattice gauge theory in 2D: Metropolis Monte Carlo and exact results"
 
 [dependencies]
 rand = "0.8"
