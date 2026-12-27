@@ -6,6 +6,11 @@ license = "MIT"
 repository = "https://github.com/SuperInstance/ternary-gauge-theory"
 description = "Teaching simulator of Z₃ lattice gauge theory in 2D: Metropolis Monte Carlo and exact results"
 
+homepage = "https://github.com/SuperInstance/ternary-gauge-theory"
+documentation = "https://docs.rs/ternary-gauge-theory"
+readme = "README.md"
+keywords = ["ternary", "gauge", "theory", "math", "algorithms"]
+categories = ["mathematics", "algorithms"]
 [dependencies]
 rand = "0.8"
 
