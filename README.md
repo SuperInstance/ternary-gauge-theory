@@ -110,6 +110,21 @@ No external dependencies beyond `rand`. Lattices up to 2^20 sites.
 
 See [CHANGELOG.md](CHANGELOG.md). Current release: see crates.io.
 
+## Installation
+
+```toml
+[dependencies]
+ternary-gauge-theory = "0.2"
+```
+
+## Links
+
+- API docs: https://docs.rs/ternary-gauge-theory
+- crates.io: https://crates.io/crates/ternary-gauge-theory
+- Sibling crate: [ternary-mud](https://crates.io/crates/ternary-mud)
+- Sibling crate: [ternary-bayesian](https://crates.io/crates/ternary-bayesian)
+- Sibling crate: [ternary-coordination](https://crates.io/crates/ternary-coordination)
+
 ## License
 
 MIT
